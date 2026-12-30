@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Uji Realtime MBG Kasir</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#eef4fb;color:#123}
+header{background:#1769aa;color:#fff;padding:14px 16px;position:sticky;top:0}
+main{padding:14px;max-width:720px;margin:auto}
+.card{background:#fff;border-radius:14px;padding:14px;margin:12px 0;box-shadow:0 2px 10px #0002}
+input,button{font-size:17px;padding:12px;border-radius:10px;border:1px solid #aac;width:100%;box-sizing:border-box;margin:6px 0}
+button{background:#1769aa;color:#fff;border:0;font-weight:700}
+button.abu{background:#607d8b} button.kecil{width:auto;padding:8px 12px;font-size:14px}
+.item{border-top:1px solid #dde;padding:10px 0}.baru{background:#fff8c5;transition:background 1s}
+.badge{display:inline-block;padding:2px 9px;border-radius:99px;background:#dceeff;font-size:13px}
+.ok{color:#087f23}.err{color:#b00020}.muted{color:#567;font-size:14px}
+#log{font-size:13px;white-space:pre-wrap;max-height:180px;overflow:auto}
+.hidden{display:none}
+</style></head><body>
+<header><b>Uji Realtime MBG Kasir</b><div id="status">Belum masuk</div></header>
+<main>
+<section id="login" class="card">
+<h2>Masuk akun demo</h2>
+<p class="muted">Pakai akun yang sama dengan aplikasi, misalnya owner, dapur, atau toko. Halaman ini membaca database Supabase MBG yang sama.</p>
+<input id="user" autocomplete="username" placeholder="Nama pengguna">
+<input id="pass" type="password" autocomplete="current-password" placeholder="Kata sandi">
+<button id="masuk">Masuk</button><p id="loginErr" class="err"></p>
+</section>
+<section id="app" class="hidden">
+<div class="card"><b id="siapa"></b><div id="rt" class="muted">Realtime: menyambung…</div>
+<div id="terakhir" class="muted"></div>
+<button id="muat" class="kecil">Muat ulang</button>
+<button id="keluar" class="kecil abu">Keluar</button>
+<p class="muted">Coba: buat transaksi/pesanan di aplikasi Windows, halaman ini harus berubah sendiri tanpa dimuat ulang. Tombol status pesanan di bawah juga mengubah data yang sama, jadi aplikasi akan melihatnya.</p></div>
+<div class="card"><h2>Pesanan Dapur Hari Ini</h2><div id="orders"></div></div>
+<div class="card"><h2>Transaksi Terakhir</h2><div id="trx"></div></div>
+<div class="card"><h2>Notifikasi</h2><div id="notif"></div></div>
+<div class="card"><h2>Log Kejadian Realtime</h2><div id="log"></div></div>
+</section></main>
+<script>
+const URL_SB="https://gzonjkbsorxspeqsmlau.supabase.co", ANON="sb_publishable_pM4mOKsMXIuDuGll93CRYg_VZpYWXWz";
+let sesi=null, ws=null, ref=0, orders=[], trx=[], notif=[];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const jam=t=>t?new Date(t).toLocaleString("id-ID"):"";
+const rp=n=>"Rp"+Number(n||0).toLocaleString("id-ID");
+function log(m){$("log").textContent=new Date().toLocaleTimeString("id-ID")+" "+m+"\n"+$("log").textContent;
+ $("terakhir").textContent="Kejadian terakhir: "+new Date().toLocaleTimeString("id-ID");}
+async function api(path,opt={}){const h={apikey:ANON,"Content-Type":"application/json",...(opt.headers||{})};
+ if(sesi)h.Authorization="Bearer "+sesi.access_token;
+ const r=await fetch(URL_SB+path,{...opt,headers:h}); return r;}
+async function ambil(path){const r=await api(path); if(!r.ok)throw new Error("HTTP "+r.status); return r.json();}
+function isiOrder(o){try{const d=typeof o.isi==="string"?JSON.parse(o.isi):o.isi;
+ if(Array.isArray(d))return d.map(x=>esc(x.nama||x.name||JSON.stringify(x))+" ×"+esc(x.jumlah||x.qty||1)).join(", ");
+ return esc(JSON.stringify(d));}catch(e){return esc(o.isi)}}
+function gambar(baruId){
+ $("orders").innerHTML=orders.length?orders.map(o=>`<div class="item ${o.id===baruId?"baru":""}">
+ <span class="badge">${esc(o.status||"")}</span> <b>${esc(o.meja||"Tanpa meja")}</b>
+ <div>${isiOrder(o)}</div><div class="muted">${jam(o.dibuat_pada)} ${esc(o.catatan||"")}</div>
+ <button class="kecil" onclick="ubahStatus('${o.id}','${o.status==="Sudah jadi"?"Belum dibuat":"Sudah jadi"}')">
+ ${o.status==="Sudah jadi"?"Kembalikan Belum dibuat":"Tandai Sudah jadi"}</button></div>`).join("")
+ :'<p class="muted">Belum ada pesanan hari ini, atau akun ini tidak boleh membacanya.</p>';
+ $("trx").innerHTML=trx.length?trx.map(t=>`<div class="item ${t.id===baruId?"baru":""}">
+ <b>${esc(t.unit||"")}</b> ${rp(t.total)} <span class="badge">${esc(t.cara_bayar||"")}</span>
+ <div class="muted">${jam(t.dibuat_pada)}</div></div>`).join("")
+ :'<p class="muted">Belum ada transaksi terbaca akun ini.</p>';
+ $("notif").innerHTML=notif.length?notif.map(n=>`<div class="item ${n.id===baruId?"baru":""}">
+ <b>${esc(n.judul||n.jenis||"Notifikasi")}</b><div>${esc(n.isi||"")}</div>
+ <div class="muted">${jam(n.dibuat_pada)} ${n.dibaca?"· dibaca":"· belum dibaca"}</div></div>`).join("")
+ :'<p class="muted">Belum ada notifikasi terbaca akun ini.</p>';
+}
+async function muat(){
+ const awal=new Date(); awal.setHours(0,0,0,0);
+ const hasil=await Promise.allSettled([
+  ambil("/rest/v1/kitchen_orders?select=id,meja,isi,status,catatan,dibuat_pada&dibuat_pada=gte."+awal.toISOString()+"&order=dibuat_pada.asc&limit=100"),
+  ambil("/rest/v1/transactions?select=id,unit,total,cara_bayar,dibuat_pada&order=dibuat_pada.desc&limit=20"),
+  ambil("/rest/v1/notifikasi?select=id,untuk,jenis,judul,isi,dari,dibaca,dibuat_pada&order=dibuat_pada.desc&limit=20")]);
+ if(hasil[0].status==="fulfilled")orders=hasil[0].value;
+ if(hasil[1].status==="fulfilled")trx=hasil[1].value;
+ if(hasil[2].status==="fulfilled")notif=hasil[2].value;
+ gambar(); log("Data dimuat dari server.");
+}
+window.ubahStatus=async(id,status)=>{
+ const r=await api("/rest/v1/kitchen_orders?id=eq."+encodeURIComponent(id),
+  {method:"PATCH",headers:{Prefer:"return=representation"},body:JSON.stringify({status})});
+ if(!r.ok){alert("Tidak bisa mengubah status: HTTP "+r.status+". Akun ini mungkin tidak punya izin dapur.");return;}
+ log("Status pesanan diubah dari web menjadi "+status); muat();};
+function terapkan(tabel,tipe,rec,old){
+ log("Realtime "+tabel+" "+tipe);
+ const daftar=tabel==="kitchen_orders"?orders:tabel==="transactions"?trx:notif;
+ const id=(rec&&rec.id)||(old&&old.id); const i=daftar.findIndex(x=>x.id===id);
+ if(tipe==="DELETE"){if(i>=0)daftar.splice(i,1);}
+ else if(i>=0)daftar[i]={...daftar[i],...rec};
+ else if(tabel==="kitchen_orders")orders.push(rec); else daftar.unshift(rec);
+ gambar(id); if(navigator.vibrate)navigator.vibrate(80);
+}
+function sambung(){
+ const dasar=URL_SB.replace(/^https:/,"wss:").replace(/^http:/,"ws:");
+ ws=new WebSocket(dasar+"/realtime/v1/websocket?apikey="+encodeURIComponent(ANON)+"&vsn=1.0.0");
+ ws.onopen=()=>{ws.send(JSON.stringify({topic:"realtime:mbg-uji",event:"phx_join",ref:String(++ref),
+  payload:{access_token:sesi.access_token,config:{broadcast:{ack:false,self:false},presence:{key:""},
+  postgres_changes:[{event:"*",schema:"public",table:"kitchen_orders"},
+   {event:"*",schema:"public",table:"transactions"},
+   {event:"*",schema:"public",table:"notifikasi"}]}}}));
+  setInterval(()=>{if(ws&&ws.readyState===1)ws.send(JSON.stringify({topic:"phoenix",event:"heartbeat",payload:{},ref:String(++ref)}))},25000);};
+ ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(x){return}
+  if(m.event==="phx_reply"){$("rt").innerHTML=m.payload&&m.payload.status==="ok"
+   ?'<span class="ok">Realtime tersambung</span> — perubahan aplikasi langsung tampil di sini.'
+   :'<span class="err">Realtime ditolak server</span>'; log("Sambungan realtime: "+(m.payload||{}).status);}
+  if(m.event==="postgres_changes"&&m.payload&&m.payload.data){const d=m.payload.data;
+   terapkan(d.table,d.type,d.record||{},d.old_record||{});}};
+ ws.onclose=()=>{$("rt").innerHTML='<span class="err">Realtime putus</span>, menyambung lagi…';
+  if(sesi)setTimeout(sambung,3000);};
+}
+$("masuk").onclick=async()=>{
+ let u=$("user").value.trim().toLowerCase(),p=$("pass").value;
+ if(u&&!u.includes("@"))u+="@"+(["owner","restoran","dapur","playground","toko"].includes(u)?"demo.local":"mbg.local");
+ $("loginErr").textContent="";
+ try{const r=await fetch(URL_SB+"/auth/v1/token?grant_type=password",{method:"POST",
+  headers:{apikey:ANON,"Content-Type":"application/json"},body:JSON.stringify({email:u,password:p})});
+  const d=await r.json(); if(!r.ok)throw new Error(d.error_description||d.msg||"Gagal masuk");
+  sesi=d; $("login").classList.add("hidden"); $("app").classList.remove("hidden");
+  $("siapa").textContent="Masuk sebagai "+u; $("status").textContent="Tersambung ke data MBG yang sama";
+  await muat(); sambung();
+ }catch(e){$("loginErr").textContent=e.message}};
+$("muat").onclick=muat;
+$("keluar").onclick=()=>{sesi=null;if(ws)ws.close();location.reload()};
+setInterval(()=>{if(sesi)muat()},60000);
+</script></body></html>
